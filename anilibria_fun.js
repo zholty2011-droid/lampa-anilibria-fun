@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.3.0';
+  var PLUGIN_VERSION = '1.4.0';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
   var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
@@ -740,7 +740,8 @@
       var map = load(), ids = [];
       for (var id in map) if (map.hasOwnProperty(id)) ids.push(id);
       if (ids.length > LIMIT) {
-        ids.sort(function (a, b) { return stamp(map[b]) - stamp(map[a]); });
+        // Скрытые карточки не удаляются при чистке старых пометок
+        ids.sort(function (a, b) { return (map[b].x ? 1 : 0) - (map[a].x ? 1 : 0) || stamp(map[b]) - stamp(map[a]); });
         for (var i = LIMIT; i < ids.length; i++) delete map[ids[i]];
       }
       Lampa.Storage.set(KEY, map);
@@ -767,6 +768,7 @@
       var map = load();
       var e = map.hasOwnProperty(id) ? map[id] : null;
       if (!e) return '';
+      if (e.x) return '<b class="no">Не нравится</b>';
       if (!e.h) return '<b>Открывали</b>';
       var p = percent(e.h);
       return '<b class="on">' + (p >= 90 ? 'Просмотрено' : p > 0 ? 'Смотрели ' + p + '%' : 'Начинали') + '</b>' +
@@ -834,6 +836,7 @@
         '.' + cls + '-mark:empty,.' + cls + '-rowmark:empty{display:none;}' +
         '.' + cls + '-mark b{display:block;font-weight:600;opacity:.85;}' +
         '.' + cls + '-mark b.on{color:#ffa726;opacity:1;}' +
+        '.' + cls + '-mark b.no{color:#ff6b6b;opacity:1;}' +
         '.' + cls + '-mark span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
         '.' + cls + '-mark i{position:absolute;left:0;bottom:0;height:.25em;background:#ffa726;}' +
         '.' + cls + '-rowmark{margin-top:.25em;font-size:.9em;font-weight:600;color:#ffa726;}' +
@@ -876,6 +879,56 @@
           if (!e.p) e.p = new Date().getTime();
           if (!saveTimer) saveTimer = setTimeout(save, 50);
         }
+      },
+      disliked: function (id) {
+        var map = load();
+        return !!(id && map.hasOwnProperty(id) && map[id].x);
+      },
+      dislike: function (id, title, on) {
+        if (!id) return;
+        var e = entry(id);
+        if (on) {
+          e.x = new Date().getTime();
+          if (title) e.t = String(title);
+        } else delete e.x;
+        save();
+      },
+      hidden: function () {
+        var map = load(), list = [];
+        for (var id in map) if (map.hasOwnProperty(id) && map[id].x) list.push({ id: id, title: map[id].t || '', time: map[id].x });
+        list.sort(function (a, b) { return b.time - a.time; });
+        return list;
+      },
+      // Меню по долгому нажатию на карточку
+      menu: function (id, title, after) {
+        var self = this, off = this.disliked(id);
+        Lampa.Select.show({
+          title: title || 'Карточка',
+          items: [{ title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге' }],
+          onSelect: function () {
+            self.dislike(id, title, !off);
+            Lampa.Controller.toggle('content');
+            Lampa.Noty.show(off ? 'Возвращено в каталог' : 'Скрыто из каталога. Вернуть можно кнопкой «Скрытые»');
+            if (after) after(!off);
+          },
+          onBack: function () { Lampa.Controller.toggle('content'); }
+        });
+      },
+      hiddenMenu: function (after) {
+        var self = this, list = this.hidden(), items = [];
+        if (!list.length) return Lampa.Noty.show('Скрытых карточек нет');
+        for (var i = 0; i < list.length; i++) items.push({ title: list[i].title || 'Без названия', subtitle: 'Вернуть в каталог', id: list[i].id });
+        Lampa.Select.show({
+          title: 'Скрытые («Не нравится»)',
+          items: items,
+          onSelect: function (it) {
+            self.dislike(it.id, '', false);
+            Lampa.Controller.toggle('content');
+            Lampa.Noty.show('Возвращено в каталог');
+            if (after) after();
+          },
+          onBack: function () { Lampa.Controller.toggle('content'); }
+        });
       },
       cardHtml: function (id) { return id ? '<div class="' + cls + '-mark" data-mark="' + safe(id) + '">' + cardInner(id) + '</div>' : ''; },
       rowHtml: function (id, hash) {
@@ -1080,6 +1133,11 @@
           Lampa.Controller.toggle('content');
         });
       });
+      if (marks.hidden().length) {
+        makeButton(searchRow, 'hidden', 'Скрытые', false, function () {
+          marks.hiddenMenu(function () { load(1); });
+        });
+      }
       searchRow.append($('<div class="albf-status"></div>').text(statusText()));
       bar.append(searchRow);
 
@@ -1120,6 +1178,8 @@
     function appendCards(items) {
       for (var i = 0; i < items.length; i++) {
         (function (item) {
+          var markId = String(item.id || '');
+          if (!filters.search && marks.disliked(markId)) return;
           var badgeRight = item.year ? '<div class="albf-badge">' + escapeHtml(item.year) + '</div>' : '';
           var badgeLeft = item.is_ongoing
             ? '<div class="albf-badge albf-badge-left">Онгоинг</div>'
@@ -1136,7 +1196,7 @@
                   (item.poster ? '<img src="' + escapeHtml(item.poster) + '" alt="" />' : '') +
                   badgeLeft +
                   badgeRight +
-                  marks.cardHtml(String(item.id || '')) +
+                  marks.cardHtml(markId) +
                 '</div>' +
                 '<div class="albf-card-meta">' +
                   '<div class="albf-card-title">' + escapeHtml(item.title) + '</div>' +
@@ -1159,6 +1219,17 @@
               release_id: item.id,
               release_preview: item,
               page: 1
+            });
+          });
+
+          card.on('hover:long', function () {
+            marks.menu(markId, item.title, function (off) {
+              renderBar();
+              if (off && !filters.search) {
+                lastFocused = card.next()[0] || card.prev()[0] || null;
+                card.remove();
+              }
+              setFocusCollection();
             });
           });
 
