@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.1.1';
+  var PLUGIN_VERSION = '1.1.2';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
   var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
@@ -702,6 +702,8 @@
     wrap.append(moreWrap);
     wrap.append(emptyBox);
     scroll.append(wrap);
+    // Limit the scroll area to the screen, otherwise the list never scrolls
+    scroll.minus();
 
     function setLoader(state) {
       if (self.activity && typeof self.activity.loader === 'function') {
@@ -1153,6 +1155,8 @@
     wrap.append(listBox);
     wrap.append(emptyBox);
     scroll.append(wrap);
+    // Limit the scroll area to the screen, otherwise the list never scrolls
+    scroll.minus();
 
     var self = this;
     function setLoader(state) {
