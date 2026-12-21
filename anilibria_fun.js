@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.4.0';
+  var PLUGIN_VERSION = '1.5.0';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
   var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
@@ -732,7 +732,7 @@
       return all;
     }
 
-    function stamp(e) { return Math.max(e.o || 0, e.p || 0); }
+    function stamp(e) { return Math.max(e.o || 0, e.p || 0, e.w || 0); }
 
     function save() {
       clearTimeout(saveTimer);
@@ -769,6 +769,7 @@
       var e = map.hasOwnProperty(id) ? map[id] : null;
       if (!e) return '';
       if (e.x) return '<b class="no">Не нравится</b>';
+      if (e.w) return '<b class="on">Просмотрено</b>' + (e.l ? '<span>' + safe(e.l) + '</span>' : '');
       if (!e.h) return '<b>Открывали</b>';
       var p = percent(e.h);
       return '<b class="on">' + (p >= 90 ? 'Просмотрено' : p > 0 ? 'Смотрели ' + p + '%' : 'Начинали') + '</b>' +
@@ -880,6 +881,51 @@
           if (!saveTimer) saveTimer = setTimeout(save, 50);
         }
       },
+      // Отметка «Просмотрено» вручную
+      isWatched: function (id) {
+        var map = load();
+        return !!(id && map.hasOwnProperty(id) && map[id].w);
+      },
+      setWatched: function (id, on) {
+        if (!id) return;
+        var e = entry(id);
+        if (on) {
+          e.w = new Date().getTime();
+          if (!e.o) e.o = e.w;
+        } else delete e.w;
+        save();
+      },
+      // Данные карточки для истории, рекомендаций и проверки новых серий
+      remember: function (id, card) {
+        if (!id || !card) return;
+        var e = entry(id), c = e.c || {};
+        for (var k in card) if (card.hasOwnProperty(k) && card[k] !== undefined) c[k] = card[k];
+        e.c = c;
+        save();
+      },
+      card: function (id) {
+        var map = load();
+        return id && map.hasOwnProperty(id) && map[id].c ? map[id].c : null;
+      },
+      history: function () {
+        var map = load(), list = [];
+        for (var id in map) {
+          if (!map.hasOwnProperty(id)) continue;
+          var e = map[id];
+          if (!e.c || e.x) continue;
+          list.push({ id: id, card: e.c, time: stamp(e), watched: !!(e.w || e.h), entry: e });
+        }
+        list.sort(function (a, b) { return b.time - a.time; });
+        return list;
+      },
+      clearHistory: function () {
+        var map = load();
+        for (var id in map) {
+          if (!map.hasOwnProperty(id) || map[id].x) continue;
+          delete map[id];
+        }
+        save();
+      },
       disliked: function (id) {
         var map = load();
         return !!(id && map.hasOwnProperty(id) && map[id].x);
@@ -900,14 +946,24 @@
         return list;
       },
       // Меню по долгому нажатию на карточку
-      menu: function (id, title, after) {
-        var self = this, off = this.disliked(id);
+      menu: function (id, title, after, card) {
+        var self = this, off = this.disliked(id), seen = this.isWatched(id);
         Lampa.Select.show({
           title: title || 'Карточка',
-          items: [{ title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге' }],
-          onSelect: function () {
-            self.dislike(id, title, !off);
+          items: [
+            { title: seen ? 'Снять отметку «Просмотрено»' : 'Отметить просмотренным', act: 'watched' },
+            { title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге', act: 'dislike' }
+          ],
+          onSelect: function (it) {
             Lampa.Controller.toggle('content');
+            if (it.act === 'watched') {
+              if (card) self.remember(id, card);
+              self.setWatched(id, !seen);
+              Lampa.Noty.show(seen ? 'Отметка снята' : 'Отмечено как просмотренное');
+              if (after) after(false);
+              return;
+            }
+            self.dislike(id, title, !off);
             Lampa.Noty.show(off ? 'Возвращено в каталог' : 'Скрыто из каталога. Вернуть можно кнопкой «Скрытые»');
             if (after) after(!off);
           },
@@ -939,6 +995,64 @@
 
   var marks = createMarks(PLUGIN_ID);
 
+  // Уведомление о новой серии или сезоне: всплывает и остаётся в колокольчике Lampa
+  function albfNotify(key, title, text, poster, extra) {
+    try { Lampa.Noty.show(title + ': ' + text); } catch (e) {}
+    if (!Lampa.Notice || typeof Lampa.Notice.pushNotice !== 'function') return;
+    var n = { id: 'albf_' + key, from: 'lampa', title: title, text: text, time: new Date().getTime() };
+    if (poster) n.poster = poster;
+    if (extra) for (var k in extra) if (extra.hasOwnProperty(k)) n[k] = extra[k];
+    try { Lampa.Notice.pushNotice('lampa', n, function () {}, function () {}); } catch (e2) {}
+  }
+
+  // Проверка новинок не чаще раза в 4 часа
+  function albfCheckDue(key) {
+    var last = parseInt(Lampa.Storage.get(key, '0'), 10) || 0;
+    var now = new Date().getTime();
+    if (now - last < 4 * 3600 * 1000) return false;
+    Lampa.Storage.set(key, String(now));
+    return true;
+  }
+
+  function genreId(name) {
+    for (var i = 0; i < GENRES.length; i++) if (GENRES[i][1].toLowerCase() === String(name).toLowerCase()) return GENRES[i][0];
+    return 0;
+  }
+
+  // Новые серии и сезоны у того, что смотрели
+  function checkUpdates() {
+    if (!albfCheckDue('anilibria_fun_updates_check')) return;
+    var now = new Date().getTime();
+    var list = marks.history().filter(function (h) {
+      return h.watched && h.card && h.card.id && now - h.time < 180 * 24 * 3600 * 1000;
+    }).slice(0, 15);
+    var net = new Lampa.Reguest();
+    var i = 0;
+
+    function next() {
+      if (i >= list.length) return;
+      var h = list[i++], c = h.card;
+      requestWithFallback(net, function (host) { return buildReleaseUrl(host, c.id); }, function (json, host) {
+        var r = parseReleaseResponse(json, host);
+        if (r) {
+          var n = r.episodes.length;
+          if (c.n && n > c.n) albfNotify(c.id + '_ep_' + n, r.title, 'Вышла ' + n + ' серия', r.poster, { albf_release: r.id });
+          marks.remember(h.id, { n: n, is_ongoing: r.is_ongoing });
+        }
+        requestWithFallback(net, function (host) { return buildFranchiseUrl(host, c.id); }, function (fj) {
+          var seasons = parseSeasons(fj);
+          if (c.fs && seasons.length > c.fs) {
+            var last = seasons[seasons.length - 1];
+            albfNotify(c.id + '_season_' + seasons.length, c.title, 'Вышел новый сезон: ' + last.label, c.poster, { albf_release: last.id });
+          }
+          if (seasons.length) marks.remember(h.id, { fs: seasons.length });
+          setTimeout(next, 400);
+        }, function () { setTimeout(next, 400); });
+      }, function () { setTimeout(next, 400); });
+    }
+    next();
+  }
+
   function CatalogComponent(object) {
     var network = new Lampa.Reguest();
     var scroll = new Lampa.Scroll({ mask: true, over: true });
@@ -956,6 +1070,7 @@
     var totalItems = 0;
     var filters = emptyFilters();
     var typedQuery = object.search || '';
+    var view = object.albf_view || '';
     var searchNote = '';
     var requestId = 0;
     var destroyed = false;
@@ -1119,6 +1234,31 @@
     function renderBar() {
       bar.empty();
 
+      if (view) {
+        var viewRow = $('<div class="albf-bar"></div>');
+        if (view === 'history') {
+          makeButton(viewRow, 'clear', 'Очистить историю', false, function () {
+            Lampa.Select.show({
+              title: 'Очистить историю?',
+              items: [{ title: 'Да, очистить', subtitle: 'Пометки о просмотре тоже удалятся' }, { title: 'Отмена', cancel: true }],
+              onSelect: function (it) {
+                Lampa.Controller.toggle('content');
+                if (it.cancel) return;
+                marks.clearHistory();
+                showView();
+              },
+              onBack: function () { Lampa.Controller.toggle('content'); }
+            });
+          });
+        } else {
+          makeButton(viewRow, 'refresh', 'Обновить', false, showView);
+        }
+        viewRow.append($('<div class="albf-status"></div>').text(
+          (view === 'history' ? 'История просмотра' : 'Рекомендации по вашим жанрам') + ' • ' + totalItems));
+        bar.append(viewRow);
+        return;
+      }
+
       var searchRow = $('<div class="albf-bar"></div>');
       makeButton(searchRow, 'search', typedQuery ? 'Поиск: ' + typedQuery : 'Поиск', false, openSearch);
       if (getRecent().length) makeButton(searchRow, 'recent', 'Недавние', false, openRecent);
@@ -1138,6 +1278,12 @@
           marks.hiddenMenu(function () { load(1); });
         });
       }
+      makeButton(searchRow, 'history', 'История', false, function () {
+        Lampa.Activity.push({ url: '', title: 'История — ' + PLUGIN_NAME, component: 'anilibria_fun_catalog', albf_view: 'history', page: 1 });
+      });
+      makeButton(searchRow, 'recs', 'Рекомендации', false, function () {
+        Lampa.Activity.push({ url: '', title: 'Рекомендации — ' + PLUGIN_NAME, component: 'anilibria_fun_catalog', albf_view: 'recs', page: 1 });
+      });
       searchRow.append($('<div class="albf-status"></div>').text(statusText()));
       bar.append(searchRow);
 
@@ -1230,7 +1376,7 @@
                 card.remove();
               }
               setFocusCollection();
-            });
+            }, item);
           });
 
           grid.append(card);
@@ -1366,9 +1512,76 @@
       next();
     }
 
+    function showItems(items, empty) {
+      setLoader(false);
+      grid.empty();
+      lastFocused = null;
+      currentPage = totalPages = 1;
+      totalItems = items.length;
+      renderBar();
+      appendCards(items);
+      if (!items.length) emptyBox.text(empty).show();
+      else emptyBox.hide();
+      renderMoreButton();
+      giveFocus();
+    }
+
+    // Похожее по жанрам того, что смотрели и открывали
+    function loadRecs() {
+      var hist = marks.history(), seen = {}, score = {};
+      for (var i = 0; i < hist.length; i++) {
+        seen[String(hist[i].id)] = 1;
+        var gs = hist[i].card.genres || [];
+        for (var g = 0; g < gs.length; g++) {
+          var gid = genreId(gs[g]);
+          if (gid) score[gid] = (score[gid] || 0) + (hist[i].watched ? 2 : 1);
+        }
+      }
+      var top = Object.keys(score).sort(function (a, b) { return score[b] - score[a]; }).slice(0, 3);
+      if (!top.length) {
+        return showItems([], 'Пока не на что опереться. Откройте или посмотрите несколько релизов, и здесь появятся рекомендации.');
+      }
+      var id = startRequest(false), left = top.length, found = {}, order = [];
+      for (var t = 0; t < top.length; t++) {
+        (function (gid, weight) {
+          requestWithFallback(network, function (host) {
+            var fl = emptyFilters();
+            fl.genres = [parseInt(gid, 10)];
+            fl.sort = 'RATING_DESC';
+            return buildFilterUrl(host, 1, 40, fl);
+          }, function (json, host) {
+            if (destroyed || id !== requestId) return;
+            var items = parseCatalogResponse(json, host).items;
+            for (var k = 0; k < items.length; k++) {
+              var it = items[k], key = String(it.id);
+              if (seen[key] || marks.disliked(key)) continue;
+              if (!found[key]) { found[key] = { item: it, s: 0 }; order.push(key); }
+              found[key].s += weight * (1 - k / 60);
+            }
+            if (--left === 0) finish();
+          }, function () {
+            if (destroyed || id !== requestId) return;
+            if (--left === 0) finish();
+          });
+        })(top[t], score[top[t]]);
+      }
+      function finish() {
+        order.sort(function (a, b) { return found[b].s - found[a].s; });
+        showItems(order.slice(0, 48).map(function (k) { return found[k].item; }), 'Не удалось подобрать рекомендации. Попробуйте позже.');
+      }
+    }
+
+    function showView() {
+      emptyBox.hide();
+      if (view === 'history') {
+        showItems(marks.history().map(function (h) { return h.card; }), 'История пуста. Здесь будет всё, что вы открывали или смотрели.');
+      } else loadRecs();
+    }
+
     this.create = function () {
       renderBar();
-      if (typedQuery) smartSearch(typedQuery, true);
+      if (view) showView();
+      else if (typedQuery) smartSearch(typedQuery, true);
       else load(1);
       return this.render();
     };
@@ -1534,8 +1747,36 @@
       });
     }
 
+    function setEpisodeWatched(release, ep, on) {
+      var tl = buildEpisodeTimeline(release, ep);
+      var dur = ep.duration || 1;
+      if (Lampa.Timeline && typeof Lampa.Timeline.update === 'function') {
+        Lampa.Timeline.update({ hash: tl.hash, percent: on ? 100 : 0, time: on ? dur : 0, duration: dur });
+      }
+    }
+
     function renderBar() {
       barBox.empty();
+
+      if (currentRelease) {
+        var relId = String(currentRelease.id);
+        var seenAll = marks.isWatched(relId);
+        var watchBtn = $('<div class="albf-btn selector">' + (seenAll ? 'Просмотрено ✓' : 'Отметить просмотренным') + '</div>');
+        watchBtn.on('hover:focus', function (e) {
+          lastFocused = e.target;
+          scroll.update(watchBtn, true);
+        });
+        watchBtn.on('hover:enter', function () {
+          var on = !marks.isWatched(relId);
+          for (var i = 0; i < currentRelease.episodes.length; i++) setEpisodeWatched(currentRelease, currentRelease.episodes[i], on);
+          marks.setWatched(relId, on);
+          Lampa.Noty.show(on ? 'Все серии отмечены как просмотренные' : 'Отметки сняты');
+          renderBar();
+          lastFocused = barBox.children()[0];
+          setFocusCollection();
+        });
+        barBox.append(watchBtn);
+      }
 
       var qualBtn = $('<div class="albf-btn selector">Качество: ' + escapeHtml(getPreferredQuality()) + '</div>');
       qualBtn.on('hover:focus', function (e) {
@@ -1653,6 +1894,7 @@
         function (json) {
           if (destroyed || !currentRelease || currentRelease.id !== release.id) return;
           seasons = parseSeasons(json);
+          if (seasons.length) marks.remember(String(release.id), { fs: seasons.length });
           renderSeasons();
           var active = Lampa.Activity.active();
           var enabled = Lampa.Controller.enabled();
@@ -1665,6 +1907,11 @@
     function renderRelease(release, focusSeason) {
       currentRelease = release;
       marks.opened(String(release.id));
+      marks.remember(String(release.id), {
+        id: release.id, alias: release.alias, title: release.title, original: release.original, year: release.year,
+        type: release.type, episodes_total: release.episodes_total, is_ongoing: release.is_ongoing,
+        poster: release.poster, genres: release.genres, n: release.episodes.length
+      });
       headerBox.empty();
       listBox.empty();
       emptyBox.hide();
@@ -1701,6 +1948,12 @@
       renderSeasons();
       if (focusSeason) lastFocused = seasonsBox.find('.albf-btn-on')[0] || null;
       loadSeasons(release);
+      if (marks.isWatched(String(release.id))) {
+        // Релиз отметили в каталоге: серии тоже считаются просмотренными
+        var anySeen = false;
+        for (var q = 0; q < release.episodes.length; q++) if ((buildEpisodeTimeline(release, release.episodes[q]).percent || 0) > 0) anySeen = true;
+        if (!anySeen) for (var q2 = 0; q2 < release.episodes.length; q2++) setEpisodeWatched(release, release.episodes[q2], true);
+      }
 
       if (!release.episodes.length) {
         emptyBox.text('Серии для этого релиза пока недоступны.').show();
@@ -1745,7 +1998,21 @@
           });
 
           epEl.on('hover:long', function () {
-            openEpisodeQualitySelect(release, idx);
+            var seen = (buildEpisodeTimeline(release, ep).percent || 0) >= 90;
+            Lampa.Select.show({
+              title: epTitle,
+              items: [
+                { title: seen ? 'Снять отметку «Просмотрено»' : 'Отметить серию просмотренной', act: 'seen' },
+                { title: 'Выбрать качество', act: 'quality' }
+              ],
+              onSelect: function (it) {
+                if (it.act === 'quality') return openEpisodeQualitySelect(release, idx);
+                setEpisodeWatched(release, ep, !seen);
+                if (!seen) marks.played(String(release.id), timeline.hash, ep.ordinal + ' серия');
+                Lampa.Controller.toggle('content');
+              },
+              onBack: function () { Lampa.Controller.toggle('content'); }
+            });
           });
 
           listBox.append(epEl);
@@ -1998,6 +2265,15 @@
   function startPlugin() {
     injectStyles();
     marks.listen();
+    if (Lampa.Notice && Lampa.Notice.listener) {
+      Lampa.Notice.listener.follow('select', function (e) {
+        var el = e && e.element;
+        if (!el || !el.albf_release) return;
+        try { Lampa.Notice.close(); } catch (er) {}
+        Lampa.Activity.push({ url: '', title: el.title || PLUGIN_NAME, component: 'anilibria_fun_release', release_id: el.albf_release, page: 1 });
+      });
+    }
+    setTimeout(checkUpdates, 15000);
     registerManifest();
 
     Lampa.Component.add('anilibria_fun_catalog', CatalogComponent);
