@@ -10,8 +10,9 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.0.0';
+  var PLUGIN_VERSION = '1.1.0';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
+  var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
   // anilibria.fun uses AniLiberty API v1 (anilibria.top) for catalog, posters, and HLS streams.
   // anilibria.top / aniliberty.top provide full CORS support for browser & TV WebView environments.
@@ -89,14 +90,6 @@
       return item.name.english || item.name.alternative || '';
     }
     return item.original || '';
-  }
-
-  function buildCatalogUrl(host, page, limit) {
-    var p = page && page > 0 ? page : 1;
-    var l = limit && limit > 0 ? limit : 20;
-    return host + '/api/v1/anime/catalog/releases?page=' + encodeURIComponent(p) +
-      '&limit=' + encodeURIComponent(l) +
-      '&f%5Bsorting%5D=FRESH_AT_DESC';
   }
 
   function buildSearchUrl(host, query) {
@@ -302,6 +295,228 @@
     return out;
   }
 
+  // ---------------------------------------------------------------------------
+  // Filters, categories and smart search
+  // ---------------------------------------------------------------------------
+
+  var GENRES = [
+    [15, 'Боевые искусства', /^(боевые искусства|единоборства)/], [24, 'Вампиры', /^вампир[а-я]*/], [32, 'Гарем', /^гарем[а-я]*/],
+    [16, 'Демоны', /^демон(ы|ов|ах|ами)(?![а-я])/], [25, 'Детектив', /^детектив[а-я]*/], [33, 'Дзёсей', /^(дзесей|джосей)/],
+    [8, 'Драма', /^драм(а|ы|у|е|ой|ам|ами)(?![а-я])/], [17, 'Игры', /^(игры|про игры)/], [34, 'Исекай', /^(исекай|исекаи|попаданц[а-я]*)/],
+    [26, 'Исторический', /^историческ[а-я]*/], [30, 'Киберпанк', /^киберпанк[а-я]*/], [1, 'Комедия', /^(комеди[а-я]*|смешн[а-я]*)/],
+    [18, 'Магия', /^маги[яию](?![а-я])/], [2, 'Меха', /^(меха|роботы|про роботов)(?![а-я])/], [9, 'Мистика', /^мисти[а-я]*/],
+    [19, 'Музыка', /^музык[а-я]*/], [36, 'Пародия', /^пароди[а-я]*/], [10, 'Повседневность', /^повседневност[а-я]*/],
+    [27, 'Приключения', /^приключени[а-я]*/], [3, 'Психологическое', /^психологи[а-я]*/], [11, 'Романтика', /^(романтик[а-я]*|романтическ[а-я]*|про любовь)/],
+    [28, 'Сверхъестественное', /^сверхъ?\s?естественн[а-я]*/], [31, 'Сёдзе-ай', /^седзе ай/], [20, 'Сёдзе', /^седзе/],
+    [5, 'Сейнен', /^сейнен/], [4, 'Сёнен', /^сенен/], [12, 'Спорт', /^спорт(ивн[а-я]*|а|е)?(?![а-я])/],
+    [21, 'Супер сила', /^(супер ?сил[а-я]*)/], [6, 'Триллер', /^триллер[а-я]*/], [13, 'Ужасы', /^(ужас[а-я]*|хоррор[а-я]*|страшн[а-я]*)/],
+    [22, 'Фантастика', /^фантасти[а-я]*/], [29, 'Фэнтези', /^(фэнтези|фентези)/], [7, 'Школа', /^(школа|школьн[а-я]*|про школу)/],
+    [14, 'Экшен', /^(экшен|экшн|боевик[а-я]*)/], [23, 'Этти', /^(этти|этчи|ecchi)/]
+  ];
+
+  var TYPES = [
+    ['TV', 'ТВ', /^(тв сериал[а-я]*|тв|сериал[а-я]*)(?![а-я])/], ['MOVIE', 'Фильм', /^(полнометражн[а-я]*|фильм[а-я]*)/],
+    ['OVA', 'OVA', /^(ova|ова)(?![а-яa-z])/], ['ONA', 'ONA', /^(ona|она)(?![а-яa-z])/], ['SPECIAL', 'Спешл', /^(спешл[а-я]*|спецвыпуск[а-я]*)/],
+    ['OAD', 'OAD', /^oad(?![a-z])/], ['WEB', 'WEB', /^web(?![a-z])/], ['DORAMA', 'Дорама', /^дорам[а-я]*/]
+  ];
+
+  var SEASONS = [
+    ['winter', 'Зима', /^(зима|зимы|зимой|зимн[а-я]*)(?![а-я])/], ['spring', 'Весна', /^(весна|весны|весной|весенн[а-я]*)(?![а-я])/],
+    ['summer', 'Лето', /^(лето|лета|летом|летн[а-я]*)(?![а-я])/], ['autumn', 'Осень', /^(осень|осени|осенью|осенн[а-я]*)(?![а-я])/]
+  ];
+
+  var SORTS = [
+    ['FRESH_AT_DESC', 'Недавно обновлённые'], ['RATING_DESC', 'По рейтингу'],
+    ['YEAR_DESC', 'Сначала новые'], ['YEAR_ASC', 'Сначала старые']
+  ];
+
+  function emptyFilters() {
+    return { search: '', genres: [], type: '', year: 0, year_to: 0, season: '', ongoing: false, sort: '' };
+  }
+
+  function getCategories(nowYear) {
+    return [
+      { id: 'fresh', title: 'Свежие', set: {} },
+      { id: 'ongoing', title: 'Онгоинги', set: { ongoing: true } },
+      { id: 'new', title: 'Новинки ' + nowYear, set: { year: nowYear } },
+      { id: 'top', title: 'Лучшие', set: { sort: 'RATING_DESC' } },
+      { id: 'movie', title: 'Фильмы', set: { type: 'MOVIE' } },
+      { id: 'ova', title: 'OVA', set: { type: 'OVA' } },
+      { id: 'dorama', title: 'Дорамы', set: { type: 'DORAMA' } }
+    ];
+  }
+
+  function applySet(set) {
+    var f = emptyFilters();
+    for (var k in set) {
+      if (Object.prototype.hasOwnProperty.call(set, k)) f[k] = set[k];
+    }
+    return f;
+  }
+
+  function sameFilters(a, b) {
+    return JSON.stringify(applySet(a)) === JSON.stringify(applySet(b));
+  }
+
+  function findLabel(list, value) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i][0] === value) return list[i][1];
+    }
+    return '';
+  }
+
+  function yearLabel(f) {
+    if (!f.year) return '';
+    return f.year_to && f.year_to !== f.year ? f.year + '–' + f.year_to : String(f.year);
+  }
+
+  function describeFilters(f) {
+    var parts = [];
+    if (f.search) parts.push('«' + f.search + '»');
+    for (var i = 0; i < f.genres.length; i++) parts.push(findLabel(GENRES, f.genres[i]));
+    if (f.type) parts.push(findLabel(TYPES, f.type));
+    if (f.season) parts.push(findLabel(SEASONS, f.season));
+    if (f.year) parts.push(yearLabel(f));
+    if (f.ongoing) parts.push('Онгоинги');
+    if (f.sort) parts.push(findLabel(SORTS, f.sort));
+    return parts.join(' • ');
+  }
+
+  function buildFilterUrl(host, page, limit, f) {
+    var p = [
+      'page=' + encodeURIComponent(page > 0 ? page : 1),
+      'limit=' + encodeURIComponent(limit > 0 ? limit : 24)
+    ];
+    function add(key, value) {
+      p.push('f' + encodeURIComponent(key) + '=' + encodeURIComponent(value));
+    }
+    if (f.search) add('[search]', f.search);
+    if (f.genres.length) add('[genres]', f.genres.join(','));
+    if (f.type) add('[types][]', f.type);
+    if (f.season) add('[seasons][]', f.season);
+    if (f.year) {
+      add('[years][from_year]', f.year);
+      add('[years][to_year]', f.year_to || f.year);
+    }
+    if (f.ongoing) add('[publish_statuses][]', 'IS_ONGOING');
+    // Without explicit sorting the API orders text search by relevance
+    if (f.sort) add('[sorting]', f.sort);
+    else if (!f.search) add('[sorting]', 'FRESH_AT_DESC');
+    return host + '/api/v1/anime/catalog/releases?' + p.join('&');
+  }
+
+  var KEYS_EN = 'qwertyuiop[]asdfghjkl;\'zxcvbnm,.`';
+  var KEYS_RU = 'йцукенгшщзхъфывапролджэячсмитьбюё';
+
+  // "yfhenj" -> "наруто", "тфкгещ" -> "naruto"
+  function switchLayout(str) {
+    var s = String(str || '').toLowerCase();
+    var toRu = !/[а-яё]/.test(s);
+    var from = toRu ? KEYS_EN : KEYS_RU;
+    var to = toRu ? KEYS_RU : KEYS_EN;
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var pos = from.indexOf(s.charAt(i));
+      out += pos === -1 ? s.charAt(i) : to.charAt(pos);
+    }
+    return out;
+  }
+
+  function matchList(list, rest) {
+    for (var i = 0; i < list.length; i++) {
+      var m = rest.match(list[i][2]);
+      if (m) return { value: list[i][0], length: m[0].length };
+    }
+    return null;
+  }
+
+  // Returns filters when the WHOLE query consists of filter words
+  // ("комедия 2024", "лучшие фильмы фэнтези"), otherwise null: it is a title.
+  function parseFilterWords(query, nowYear) {
+    var rest = normalizeText(query);
+    var f = emptyFilters();
+    var found = false;
+    while (rest) {
+      var m;
+      var len = 0;
+      if ((m = rest.match(/^((?:19|20)\d\d) ((?:19|20)\d\d)(?!\d)/)) && +m[1] < +m[2]) {
+        f.year = +m[1]; f.year_to = +m[2]; len = m[0].length; found = true;
+      } else if ((m = rest.match(/^(?:19|20)\d\d(?!\d)/))) {
+        f.year = +m[0]; len = m[0].length; found = true;
+      } else if ((m = matchList(GENRES, rest))) {
+        if (f.genres.indexOf(m.value) === -1) f.genres.push(m.value);
+        len = m.length; found = true;
+      } else if ((m = matchList(TYPES, rest))) {
+        f.type = m.value; len = m.length; found = true;
+      } else if ((m = matchList(SEASONS, rest))) {
+        f.season = m.value; len = m.length; found = true;
+      } else if ((m = rest.match(/^онгоинг[а-я]*/))) {
+        f.ongoing = true; len = m[0].length; found = true;
+      } else if ((m = rest.match(/^(лучш[а-я]*|топ|популярн[а-я]*)(?![а-я])/))) {
+        f.sort = 'RATING_DESC'; len = m[0].length; found = true;
+      } else if ((m = rest.match(/^(новинк[а-я]*|новые|новое)(?![а-я])/))) {
+        if (!f.year) f.year = nowYear;
+        len = m[0].length; found = true;
+      } else if ((m = rest.match(/^(аниме|и|года|год|г|жанр)(?![а-я])/))) {
+        len = m[0].length;
+      } else {
+        return null;
+      }
+      // A filter word must end where the word ends
+      if (len < rest.length && rest.charAt(len) !== ' ') return null;
+      rest = rest.slice(len).trim();
+    }
+    return found ? f : null;
+  }
+
+  // Ordered attempts: the first one that returns releases wins
+  function buildSearchPlan(query, nowYear, asTitle) {
+    var q = String(query || '').trim();
+    var plan = [];
+    var seen = {};
+    function push(filters, note) {
+      var key = JSON.stringify(filters);
+      if (seen[key]) return;
+      seen[key] = true;
+      plan.push({ filters: filters, note: note });
+    }
+    function pushText(text, year, note) {
+      var f = emptyFilters();
+      f.search = text;
+      f.year = year;
+      push(f, note);
+    }
+
+    var switched = switchLayout(q);
+    if (!asTitle) {
+      var direct = parseFilterWords(q, nowYear);
+      if (direct) push(direct, 'filters');
+      else {
+        var viaLayout = parseFilterWords(switched, nowYear);
+        if (viaLayout && /[а-яё]/.test(switched)) push(viaLayout, 'filters');
+      }
+      var ym = q.match(/^(.*\S)\s+\(?((?:19[89]|20[0-3])\d)\)?$/);
+      if (ym && !direct) pushText(ym[1], +ym[2], '');
+    }
+    pushText(q, 0, '');
+    if (switched !== q.toLowerCase()) pushText(switched, 0, 'corrected');
+
+    var words = normalizeText(q).split(' ').filter(function (w) { return w.length >= 4 && !/^\d+$/.test(w); });
+    if (words.length > 1) {
+      words.sort(function (a, b) { return b.length - a.length; });
+      for (var i = 0; i < words.length && i < 3; i++) pushText(words[i], 0, 'partial');
+    }
+    return plan;
+  }
+
+  function pushRecent(list, query) {
+    var out = [query];
+    for (var i = 0; list && i < list.length && out.length < 10; i++) {
+      if (normalizeText(list[i]) !== normalizeText(query)) out.push(list[i]);
+    }
+    return out;
+  }
+
   function formatDuration(sec) {
     var s = parseInt(sec, 10);
     if (!s || s <= 0) return '';
@@ -314,7 +529,6 @@
     module.exports = {
       API_HOSTS: API_HOSTS,
       QUALITY_ORDER: QUALITY_ORDER,
-      buildCatalogUrl: buildCatalogUrl,
       buildSearchUrl: buildSearchUrl,
       buildReleaseUrl: buildReleaseUrl,
       buildPosterUrl: buildPosterUrl,
@@ -323,7 +537,12 @@
       extractEpisodeQualities: extractEpisodeQualities,
       pickQualityUrl: pickQualityUrl,
       listQualityLabels: listQualityLabels,
-      rankSearchMatches: rankSearchMatches
+      rankSearchMatches: rankSearchMatches,
+      buildFilterUrl: buildFilterUrl,
+      switchLayout: switchLayout,
+      parseFilterWords: parseFilterWords,
+      buildSearchPlan: buildSearchPlan,
+      pushRecent: pushRecent
     };
     if (typeof window === 'undefined' || typeof Lampa === 'undefined') {
       return;
@@ -381,6 +600,7 @@
       '.albf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75em; margin-bottom: 1.2em; }' +
       '.albf-btn { padding: 0.65em 1.15em; border-radius: 0.45em; background: rgba(255,255,255,0.1); color: #fff; font-size: 1.05em; cursor: pointer; transition: background 0.15s, transform 0.15s; }' +
       '.albf-btn.focus, .albf-btn:hover { background: #fff; color: #111; transform: scale(1.03); }' +
+      '.albf-btn-on { background: rgba(220, 48, 48, 0.88); }' +
       '.albf-status { margin-left: auto; font-size: 0.95em; opacity: 0.72; }' +
       '.albf-grid { display: flex; flex-wrap: wrap; margin: -0.55em; }' +
       '.albf-card { width: 16.666%; padding: 0.55em; box-sizing: border-box; cursor: pointer; }' +
@@ -456,17 +676,23 @@
     var network = new Lampa.Reguest();
     var scroll = new Lampa.Scroll({ mask: true, over: true });
     var wrap = $('<div class="albf-wrap"></div>');
-    var bar = $('<div class="albf-bar"></div>');
+    var bar = $('<div></div>');
     var grid = $('<div class="albf-grid"></div>');
     var moreWrap = $('<div class="albf-more-wrap"></div>');
     var emptyBox = $('<div class="albf-empty" style="display:none;"></div>');
 
+    var nowYear = new Date().getFullYear();
     var lastFocused = null;
+    var focusKey = '';
     var currentPage = 1;
     var totalPages = 1;
-    var searchQuery = object.search || '';
-    var loading = false;
+    var totalItems = 0;
+    var filters = emptyFilters();
+    var typedQuery = object.search || '';
+    var searchNote = '';
+    var requestId = 0;
     var destroyed = false;
+    var self = this;
 
     wrap.append(bar);
     wrap.append(grid);
@@ -474,63 +700,205 @@
     wrap.append(emptyBox);
     scroll.append(wrap);
 
+    function setLoader(state) {
+      if (self.activity && typeof self.activity.loader === 'function') {
+        self.activity.loader(state);
+      }
+    }
+
+    function isActive() {
+      var active = Lampa.Activity.active();
+      return !active || !active.activity || !self.activity || active.activity === self.activity;
+    }
+
     function setFocusCollection() {
       if (destroyed) return;
+      var target = lastFocused && $.contains(document.body, lastFocused) ? lastFocused : null;
+      if (!target && focusKey) target = bar.find('[data-key="' + focusKey + '"]')[0] || null;
       Lampa.Controller.collectionSet(scroll.render());
-      if (lastFocused && $.contains(document.body, lastFocused)) {
-        Lampa.Controller.collectionFocus(lastFocused, scroll.render());
-      } else {
-        Lampa.Controller.collectionFocus(false, scroll.render());
+      Lampa.Controller.collectionFocus(target || false, scroll.render());
+    }
+
+    function giveFocus() {
+      if (destroyed || !isActive()) return;
+      Lampa.Controller.toggle('content');
+    }
+
+    function makeButton(row, key, title, active, onEnter) {
+      var btn = $('<div class="albf-btn selector' + (active ? ' albf-btn-on' : '') + '" data-key="' + key + '">' + escapeHtml(title) + '</div>');
+      btn.on('hover:focus', function () {
+        lastFocused = btn[0];
+        focusKey = key;
+        scroll.update(btn, true);
+      });
+      btn.on('hover:enter', function () {
+        lastFocused = btn[0];
+        focusKey = key;
+        onEnter();
+      });
+      row.append(btn);
+    }
+
+    function applyFilters(next) {
+      filters = next;
+      typedQuery = next.search ? typedQuery : '';
+      searchNote = '';
+      load(1);
+    }
+
+    function changeFilter(key, value) {
+      var next = applySet(filters);
+      next.genres = filters.genres.slice();
+      next[key] = value || emptyFilters()[key];
+      if (key === 'year') next.year_to = 0;
+      applyFilters(next);
+    }
+
+    function pick(title, items, onPick) {
+      Lampa.Select.show({
+        title: title,
+        items: items,
+        onSelect: function (item) {
+          Lampa.Controller.toggle('content');
+          onPick(item);
+        },
+        onBack: function () {
+          Lampa.Controller.toggle('content');
+        }
+      });
+    }
+
+    function pickOption(title, list, key, anyTitle) {
+      var items = [{ title: anyTitle, value: '', selected: !filters[key] }];
+      for (var i = 0; i < list.length; i++) {
+        items.push({ title: list[i][1], value: list[i][0], selected: filters[key] === list[i][0] });
       }
+      pick(title, items, function (item) {
+        changeFilter(key, item.value);
+      });
+    }
+
+    function pickGenre() {
+      var items = [{ title: 'Все жанры', value: 0, selected: !filters.genres.length }];
+      for (var i = 0; i < GENRES.length; i++) {
+        var on = filters.genres.indexOf(GENRES[i][0]) !== -1;
+        items.push({ title: (on ? '✓ ' : '') + GENRES[i][1], value: GENRES[i][0], selected: on });
+      }
+      pick('Жанр (можно выбрать несколько)', items, function (item) {
+        var genres = filters.genres.slice();
+        var pos = genres.indexOf(item.value);
+        if (!item.value) genres = [];
+        else if (pos === -1) genres.push(item.value);
+        else genres.splice(pos, 1);
+        changeFilter('genres', genres);
+      });
+    }
+
+    function pickYear() {
+      var list = [];
+      for (var y = nowYear + 1; y >= 1995; y--) list.push([y, String(y)]);
+      pickOption('Год', list, 'year', 'Любой год');
+    }
+
+    function openSearch() {
+      Lampa.Input.edit(
+        {
+          title: 'Название, жанр или год: «комедия 2024»',
+          value: typedQuery,
+          free: true,
+          nosave: true
+        },
+        function (value) {
+          var q = (value || '').trim();
+          Lampa.Controller.toggle('content');
+          if (q) smartSearch(q, false);
+        }
+      );
+    }
+
+    function getRecent() {
+      var list = Lampa.Storage.get(STORAGE_RECENT_KEY, '[]');
+      return Object.prototype.toString.call(list) === '[object Array]' ? list : [];
+    }
+
+    function openRecent() {
+      var recent = getRecent();
+      var items = [];
+      for (var i = 0; i < recent.length; i++) items.push({ title: recent[i], query: recent[i] });
+      items.push({ title: 'Очистить историю', clear: true });
+      pick('Недавние запросы', items, function (item) {
+        if (item.clear) {
+          Lampa.Storage.set(STORAGE_RECENT_KEY, []);
+          focusKey = 'search';
+          lastFocused = null;
+          renderBar();
+          giveFocus();
+        } else {
+          smartSearch(item.query, false);
+        }
+      });
+    }
+
+    function statusText() {
+      var text = describeFilters(filters) || 'Свежие релизы';
+      if (searchNote === 'corrected') text = 'Исправлено: ' + text;
+      if (searchNote === 'partial') text = 'Похожее на «' + typedQuery + '»: ' + text;
+      if (totalItems) text += ' • найдено ' + totalItems;
+      return text;
     }
 
     function renderBar() {
       bar.empty();
 
-      var searchBtn = $('<div class="albf-btn selector">Поиск</div>');
-      searchBtn.on('hover:enter', function () {
-        Lampa.Input.edit(
-          {
-            title: 'Поиск аниме на AniLibria.fun',
-            value: searchQuery,
-            free: true,
-            nosave: true
-          },
-          function (value) {
-            var q = (value || '').trim();
-            if (!q) {
-              Lampa.Controller.toggle('content');
-              return;
-            }
-            searchQuery = q;
-            loadSearch(q);
-          }
-        );
-      });
-      bar.append(searchBtn);
-
-      if (searchQuery) {
-        var resetBtn = $('<div class="albf-btn selector">Свежие релизы</div>');
-        resetBtn.on('hover:enter', function () {
-          searchQuery = '';
-          loadCatalog(1, false);
+      var searchRow = $('<div class="albf-bar"></div>');
+      makeButton(searchRow, 'search', typedQuery ? 'Поиск: ' + typedQuery : 'Поиск', false, openSearch);
+      if (getRecent().length) makeButton(searchRow, 'recent', 'Недавние', false, openRecent);
+      if (searchNote === 'filters') {
+        makeButton(searchRow, 'astitle', 'Искать как название', false, function () {
+          smartSearch(typedQuery, true);
         });
-        bar.append(resetBtn);
       }
-
-      var qualBtn = $('<div class="albf-btn selector">Качество: ' + escapeHtml(getPreferredQuality()) + '</div>');
-      qualBtn.on('hover:enter', function () {
+      makeButton(searchRow, 'quality', 'Качество: ' + getPreferredQuality(), false, function () {
         openQualityPicker(function () {
           renderBar();
           Lampa.Controller.toggle('content');
         });
       });
-      bar.append(qualBtn);
+      searchRow.append($('<div class="albf-status"></div>').text(statusText()));
+      bar.append(searchRow);
 
-      var statusText = searchQuery
-        ? 'Поиск: «' + searchQuery + '»'
-        : 'Свежие релизы • стр. ' + currentPage + ' / ' + totalPages;
-      bar.append($('<div class="albf-status">' + escapeHtml(statusText) + '</div>'));
+      var catRow = $('<div class="albf-bar"></div>');
+      var categories = getCategories(nowYear);
+      for (var i = 0; i < categories.length; i++) {
+        (function (cat) {
+          makeButton(catRow, 'cat-' + cat.id, cat.title, sameFilters(filters, cat.set), function () {
+            applyFilters(applySet(cat.set));
+          });
+        })(categories[i]);
+      }
+      bar.append(catRow);
+
+      var genreNames = [];
+      for (var g = 0; g < filters.genres.length; g++) genreNames.push(findLabel(GENRES, filters.genres[g]));
+      var filterRow = $('<div class="albf-bar"></div>');
+      makeButton(filterRow, 'genre', 'Жанр: ' + (genreNames.join(', ') || 'все'), genreNames.length > 0, pickGenre);
+      makeButton(filterRow, 'type', 'Тип: ' + (findLabel(TYPES, filters.type) || 'любой'), !!filters.type, function () {
+        pickOption('Тип', TYPES, 'type', 'Любой тип');
+      });
+      makeButton(filterRow, 'year', 'Год: ' + (yearLabel(filters) || 'любой'), !!filters.year, pickYear);
+      makeButton(filterRow, 'season', 'Сезон: ' + (findLabel(SEASONS, filters.season) || 'любой'), !!filters.season, function () {
+        pickOption('Сезон', SEASONS, 'season', 'Любой сезон');
+      });
+      makeButton(filterRow, 'sort', 'Порядок: ' + (findLabel(SORTS, filters.sort) || 'обычный'), !!filters.sort, function () {
+        pickOption('Порядок', SORTS, 'sort', 'Обычный');
+      });
+      if (!sameFilters(filters, {})) {
+        makeButton(filterRow, 'reset', 'Сбросить', false, function () {
+          focusKey = 'search';
+          applyFilters(emptyFilters());
+        });
+      }
+      bar.append(filterRow);
     }
 
     function appendCards(items) {
@@ -584,132 +952,136 @@
 
     function renderMoreButton() {
       moreWrap.empty();
-      if (searchQuery || currentPage >= totalPages) return;
+      if (currentPage >= totalPages) return;
 
-      var moreBtn = $('<div class="albf-btn selector">Загрузить ещё (стр. ' + (currentPage + 1) + ')</div>');
-      moreBtn.on('hover:focus', function (e) {
-        lastFocused = e.target;
+      var moreBtn = $('<div class="albf-btn selector">Загрузить ещё (стр. ' + (currentPage + 1) + ' из ' + totalPages + ')</div>');
+      moreBtn.on('hover:focus', function () {
+        lastFocused = moreBtn[0];
         scroll.update(moreBtn, true);
       });
       moreBtn.on('hover:enter', function () {
-        loadCatalog(currentPage + 1, true);
+        load(currentPage + 1);
       });
       moreWrap.append(moreBtn);
     }
 
-    function loadCatalog(page, append) {
-      if (loading || destroyed) return;
-      loading = true;
+    function startRequest(append) {
+      requestId++;
+      network.clear();
       emptyBox.hide();
-
-      if (!append) {
+      if (append) {
+        Lampa.Noty.show('Загрузка...');
+      } else {
         grid.empty();
         moreWrap.empty();
         lastFocused = null;
-        thisActivityLoading(true);
-      } else {
-        Lampa.Noty.show('Загрузка страницы ' + page + '...');
+        setLoader(true);
       }
+      return requestId;
+    }
+
+    function showResult(parsed, append) {
+      setLoader(false);
+      currentPage = parsed.page;
+      totalPages = parsed.total_pages;
+      totalItems = parsed.total;
+
+      var items = parsed.items;
+      if (filters.search && !filters.sort && !append) {
+        items = rankSearchMatches(items, { title: filters.search });
+      }
+
+      renderBar();
+      var firstNew = grid.children().length;
+      appendCards(items);
+      if (append && items.length) lastFocused = grid.children()[firstNew];
+      if (!append && !items.length) {
+        emptyBox.text(typedQuery
+          ? 'По запросу «' + typedQuery + '» ничего не найдено. Попробуйте другое название или категорию.'
+          : 'С такими фильтрами ничего нет. Уберите часть фильтров или нажмите «Сбросить».').show();
+      }
+      renderMoreButton();
+      giveFocus();
+    }
+
+    function showError(errMsg, append) {
+      setLoader(false);
+      Lampa.Noty.show(errMsg || 'Ошибка загрузки каталога AniLibria.fun');
+      if (!append) {
+        currentPage = totalPages = 1;
+        totalItems = 0;
+        renderBar();
+        emptyBox.text('Не удалось загрузить каталог. Проверьте подключение к интернету.').show();
+      }
+      giveFocus();
+    }
+
+    function load(page) {
+      if (destroyed) return;
+      var append = page > 1;
+      var id = startRequest(append);
 
       requestWithFallback(
         network,
         function (host) {
-          return buildCatalogUrl(host, page, 24);
+          return buildFilterUrl(host, page, 24, filters);
         },
         function (json, host) {
-          loading = false;
-          thisActivityLoading(false);
-          if (destroyed) return;
-
-          var parsed = parseCatalogResponse(json, host);
-          currentPage = parsed.page;
-          totalPages = parsed.total_pages;
-
-          renderBar();
-
-          if (!parsed.items.length && !append) {
-            emptyBox.text('Релизы не найдены.').show();
-          } else {
-            appendCards(parsed.items);
-          }
-
-          renderMoreButton();
-          setFocusCollection();
-          Lampa.Controller.toggle('content');
+          if (destroyed || id !== requestId) return;
+          showResult(parseCatalogResponse(json, host), append);
         },
         function (errMsg) {
-          loading = false;
-          thisActivityLoading(false);
-          if (destroyed) return;
-          renderBar();
-          Lampa.Noty.show(errMsg || 'Ошибка загрузки каталога AniLibria.fun');
-          if (!append) {
-            emptyBox.text('Не удалось загрузить каталог. Проверьте подключение к интернету.').show();
-          }
-          setFocusCollection();
-          Lampa.Controller.toggle('content');
+          if (destroyed || id !== requestId) return;
+          showError(errMsg, append);
         }
       );
     }
 
-    function loadSearch(query) {
-      if (loading || destroyed) return;
-      loading = true;
-      grid.empty();
-      moreWrap.empty();
-      emptyBox.hide();
-      lastFocused = null;
-      thisActivityLoading(true);
+    function smartSearch(query, asTitle) {
+      if (destroyed) return;
+      typedQuery = query;
+      focusKey = 'search';
+      Lampa.Storage.set(STORAGE_RECENT_KEY, pushRecent(getRecent(), query));
 
-      requestWithFallback(
-        network,
-        function (host) {
-          return buildSearchUrl(host, query);
-        },
-        function (json, host) {
-          loading = false;
-          thisActivityLoading(false);
-          if (destroyed) return;
+      var plan = buildSearchPlan(query, nowYear, asTitle);
+      var id = startRequest(false);
+      var step = 0;
 
-          var parsed = parseCatalogResponse(json, host);
-          renderBar();
-
-          if (!parsed.items.length) {
-            emptyBox.text('По запросу «' + query + '» ничего не найдено.').show();
-          } else {
-            appendCards(parsed.items);
+      function next() {
+        var attempt = plan[step];
+        step++;
+        requestWithFallback(
+          network,
+          function (host) {
+            return buildFilterUrl(host, 1, 24, attempt.filters);
+          },
+          function (json, host) {
+            if (destroyed || id !== requestId) return;
+            var parsed = parseCatalogResponse(json, host);
+            if (!parsed.items.length && step < plan.length) {
+              next();
+              return;
+            }
+            filters = parsed.items.length ? attempt.filters : applySet({ search: query });
+            searchNote = parsed.items.length ? attempt.note : '';
+            showResult(parsed, false);
+          },
+          function (errMsg) {
+            if (destroyed || id !== requestId) return;
+            filters = applySet({ search: query });
+            searchNote = '';
+            showError(errMsg, false);
           }
-
-          setFocusCollection();
-          Lampa.Controller.toggle('content');
-        },
-        function (errMsg) {
-          loading = false;
-          thisActivityLoading(false);
-          if (destroyed) return;
-          renderBar();
-          Lampa.Noty.show(errMsg || 'Ошибка поиска на AniLibria.fun');
-          emptyBox.text('Ошибка при выполнении поиска.').show();
-          setFocusCollection();
-          Lampa.Controller.toggle('content');
-        }
-      );
-    }
-
-    var self = this;
-    function thisActivityLoading(state) {
-      if (self.activity && typeof self.activity.loader === 'function') {
-        self.activity.loader(state);
+        );
       }
+
+      next();
     }
 
     this.create = function () {
-      thisActivityLoading(true);
-      if (searchQuery) {
-        loadSearch(searchQuery);
-      } else {
-        loadCatalog(1, false);
-      }
+      renderBar();
+      if (typedQuery) smartSearch(typedQuery, true);
+      else load(1);
       return this.render();
     };
 
