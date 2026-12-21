@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.1.2';
+  var PLUGIN_VERSION = '1.2.0';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
   var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
@@ -98,6 +98,41 @@
 
   function buildReleaseUrl(host, id) {
     return host + '/api/v1/anime/releases/' + encodeURIComponent(id);
+  }
+
+  function buildFranchiseUrl(host, id) {
+    return host + '/api/v1/anime/franchises/release/' + encodeURIComponent(id);
+  }
+
+  // Short button label: "Сезон 2 • 2023", "Квартал Красных Фонарей • 2021", "Фильм ... • 2020"
+  function seasonLabel(title, franchise, type, year, isFirst) {
+    var label = title;
+    if (franchise && title.toLowerCase().indexOf(franchise.toLowerCase()) === 0) {
+      var rest = title.slice(franchise.length).replace(/^[\s:.,—–-]+/, '').trim();
+      if (!rest) label = isFirst ? 'Сезон 1' : title;
+      else if (/^\d+$/.test(rest)) label = 'Сезон ' + rest;
+      else if (!/^\(/.test(rest)) label = rest;
+    }
+    if (type && type !== 'ТВ' && label.toLowerCase().indexOf(type.toLowerCase()) === -1) label = type + ': ' + label;
+    if (year && label.indexOf(String(year)) === -1) label += ' • ' + year;
+    return label;
+  }
+
+  function parseSeasons(json) {
+    var franchise = Object.prototype.toString.call(json) === '[object Array]' ? json[0] : null;
+    var list = franchise && franchise.franchise_releases ? franchise.franchise_releases.slice() : [];
+    list.sort(function (a, b) { return a.sort_order - b.sort_order; });
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i].release;
+      if (!r || !r.id) continue;
+      var type = r.type && r.type.description ? r.type.description : '';
+      out.push({
+        id: r.id,
+        label: seasonLabel(getReleaseTitle(r), franchise.name || '', type, r.year, !out.length && type === 'ТВ')
+      });
+    }
+    return out;
   }
 
   function parseCatalogResponse(json, host) {
@@ -539,6 +574,8 @@
       listQualityLabels: listQualityLabels,
       rankSearchMatches: rankSearchMatches,
       buildFilterUrl: buildFilterUrl,
+      buildFranchiseUrl: buildFranchiseUrl,
+      parseSeasons: parseSeasons,
       switchLayout: switchLayout,
       parseFilterWords: parseFilterWords,
       buildSearchPlan: buildSearchPlan,
@@ -891,8 +928,8 @@
         pickOption('Тип', TYPES, 'type', 'Любой тип');
       });
       makeButton(filterRow, 'year', 'Год: ' + (yearLabel(filters) || 'любой'), !!filters.year, pickYear);
-      makeButton(filterRow, 'season', 'Сезон: ' + (findLabel(SEASONS, filters.season) || 'любой'), !!filters.season, function () {
-        pickOption('Сезон', SEASONS, 'season', 'Любой сезон');
+      makeButton(filterRow, 'season', 'Время года: ' + (findLabel(SEASONS, filters.season) || 'любое'), !!filters.season, function () {
+        pickOption('Время года', SEASONS, 'season', 'Любое');
       });
       makeButton(filterRow, 'sort', 'Порядок: ' + (findLabel(SORTS, filters.sort) || 'обычный'), !!filters.sort, function () {
         pickOption('Порядок', SORTS, 'sort', 'Обычный');
@@ -1138,20 +1175,25 @@
 
   function ReleaseComponent(object) {
     var network = new Lampa.Reguest();
+    var seasonsNetwork = new Lampa.Reguest();
     var scroll = new Lampa.Scroll({ mask: true, over: true });
     var wrap = $('<div class="albf-wrap"></div>');
     var headerBox = $('<div></div>');
     var barBox = $('<div class="albf-bar"></div>');
+    var seasonsBox = $('<div class="albf-bar"></div>');
     var listBox = $('<div class="albf-episodes"></div>');
     var emptyBox = $('<div class="albf-empty" style="display:none;"></div>');
 
     var lastFocused = null;
     var currentRelease = null;
     var matchedReleases = [];
+    var seasons = [];
+    var requestId = 0;
     var destroyed = false;
 
     wrap.append(headerBox);
     wrap.append(barBox);
+    wrap.append(seasonsBox);
     wrap.append(listBox);
     wrap.append(emptyBox);
     scroll.append(wrap);
@@ -1326,7 +1368,55 @@
       barBox.append(manualSearchBtn);
     }
 
-    function renderRelease(release) {
+    function hasSeason(id) {
+      for (var i = 0; i < seasons.length; i++) {
+        if (seasons[i].id === id) return true;
+      }
+      return false;
+    }
+
+    function renderSeasons() {
+      seasonsBox.empty();
+      if (seasons.length < 2 || !currentRelease || !hasSeason(currentRelease.id)) return;
+
+      for (var i = 0; i < seasons.length; i++) {
+        (function (season) {
+          var active = season.id === currentRelease.id;
+          var btn = $('<div class="albf-btn selector' + (active ? ' albf-btn-on' : '') + '" data-season="' + escapeHtml(season.id) + '">' + escapeHtml(season.label) + '</div>');
+          btn.on('hover:focus', function () {
+            lastFocused = btn[0];
+            scroll.update(btn, true);
+          });
+          btn.on('hover:enter', function () {
+            if (season.id !== currentRelease.id) loadReleaseById(season.id, true);
+          });
+          seasonsBox.append(btn);
+        })(seasons[i]);
+      }
+    }
+
+    function loadSeasons(release) {
+      if (hasSeason(release.id)) return;
+      seasons = [];
+      seasonsNetwork.clear();
+      requestWithFallback(
+        seasonsNetwork,
+        function (host) {
+          return buildFranchiseUrl(host, release.id);
+        },
+        function (json) {
+          if (destroyed || !currentRelease || currentRelease.id !== release.id) return;
+          seasons = parseSeasons(json);
+          renderSeasons();
+          var active = Lampa.Activity.active();
+          var enabled = Lampa.Controller.enabled();
+          if (active && active.activity === self.activity && enabled && enabled.name === 'content') setFocusCollection();
+        },
+        function () {}
+      );
+    }
+
+    function renderRelease(release, focusSeason) {
       currentRelease = release;
       headerBox.empty();
       listBox.empty();
@@ -1361,6 +1451,9 @@
       headerBox.append(header);
 
       renderBar();
+      renderSeasons();
+      if (focusSeason) lastFocused = seasonsBox.find('.albf-btn-on')[0] || null;
+      loadSeasons(release);
 
       if (!release.episodes.length) {
         emptyBox.text('Серии для этого релиза пока недоступны.').show();
@@ -1414,8 +1507,10 @@
       Lampa.Controller.toggle('content');
     }
 
-    function loadReleaseById(id) {
+    function loadReleaseById(id, focusSeason) {
       if (destroyed) return;
+      var request = ++requestId;
+      network.clear();
       setLoader(true);
       emptyBox.hide();
 
@@ -1425,8 +1520,8 @@
           return buildReleaseUrl(host, id);
         },
         function (json, host) {
+          if (destroyed || request !== requestId) return;
           setLoader(false);
-          if (destroyed) return;
 
           var parsed = parseReleaseResponse(json, host);
           if (!parsed) {
@@ -1438,11 +1533,11 @@
             return;
           }
 
-          renderRelease(parsed);
+          renderRelease(parsed, focusSeason);
         },
         function (errMsg) {
+          if (destroyed || request !== requestId) return;
           setLoader(false);
-          if (destroyed) return;
           Lampa.Noty.show(errMsg || 'Ошибка загрузки релиза');
           emptyBox.text('Не удалось загрузить данные релиза.').show();
           renderBar();
@@ -1559,6 +1654,7 @@
     this.destroy = function () {
       destroyed = true;
       network.clear();
+      seasonsNetwork.clear();
       scroll.destroy();
       wrap.remove();
     };
