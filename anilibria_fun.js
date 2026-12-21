@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.1.1';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
   var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
@@ -597,11 +597,12 @@
 
     var css =
       '.albf-wrap { padding: 1.2em 1.5em 2.5em 1.5em; }' +
-      '.albf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75em; margin-bottom: 1.2em; }' +
+      '.albf-bar { display: flex; flex-wrap: wrap; align-items: center; margin: 0 -0.75em 0.45em 0; }' +
+      '.albf-bar > * { margin: 0 0.75em 0.75em 0; }' +
       '.albf-btn { padding: 0.65em 1.15em; border-radius: 0.45em; background: rgba(255,255,255,0.1); color: #fff; font-size: 1.05em; cursor: pointer; transition: background 0.15s, transform 0.15s; }' +
       '.albf-btn.focus, .albf-btn:hover { background: #fff; color: #111; transform: scale(1.03); }' +
       '.albf-btn-on { background: rgba(220, 48, 48, 0.88); }' +
-      '.albf-status { margin-left: auto; font-size: 0.95em; opacity: 0.72; }' +
+      '.albf-bar > .albf-status { margin-left: auto; font-size: 0.95em; opacity: 0.72; }' +
       '.albf-grid { display: flex; flex-wrap: wrap; margin: -0.55em; }' +
       '.albf-card { width: 16.666%; padding: 0.55em; box-sizing: border-box; cursor: pointer; }' +
       '@media (max-width: 1200px) { .albf-card { width: 20%; } }' +
@@ -618,21 +619,23 @@
       '.albf-card-sub { margin-top: 0.3em; font-size: 0.8em; opacity: 0.65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }' +
       '.albf-more-wrap { margin-top: 1.5em; display: flex; justify-content: center; }' +
       '.albf-empty { padding: 2.5em 1em; text-align: center; opacity: 0.75; font-size: 1.15em; }' +
-      '.albf-header { display: flex; gap: 1.4em; margin-bottom: 1.4em; align-items: flex-start; }' +
-      '.albf-header-poster { width: 11em; min-width: 11em; border-radius: 0.55em; overflow: hidden; background: rgba(255,255,255,0.06); }' +
+      '.albf-header { display: flex; margin-bottom: 1.4em; align-items: flex-start; }' +
+      '.albf-header-poster { margin-right: 1.4em; width: 11em; min-width: 11em; border-radius: 0.55em; overflow: hidden; background: rgba(255,255,255,0.06); }' +
       '.albf-header-poster img { width: 100%; display: block; }' +
       '.albf-header-info { flex: 1; min-width: 0; }' +
       '.albf-header-title { font-size: 1.7em; font-weight: 700; line-height: 1.2; }' +
       '.albf-header-orig { font-size: 1em; opacity: 0.65; margin-top: 0.25em; }' +
-      '.albf-header-tags { display: flex; flex-wrap: wrap; gap: 0.5em; margin-top: 0.75em; }' +
+      '.albf-header-tags { display: flex; flex-wrap: wrap; margin-top: 0.75em; }' +
+      '.albf-header-tags > * { margin: 0 0.5em 0.5em 0; }' +
       '.albf-tag { padding: 0.25em 0.6em; border-radius: 0.3em; background: rgba(255,255,255,0.1); font-size: 0.85em; }' +
       '.albf-header-desc { margin-top: 0.85em; font-size: 0.95em; line-height: 1.45; opacity: 0.82; max-height: 6em; overflow: hidden; }' +
-      '.albf-episodes { display: flex; flex-direction: column; gap: 0.55em; }' +
+      '.albf-episodes { display: flex; flex-direction: column; }' +
+      '.albf-episodes > * { margin-bottom: 0.55em; }' +
       '.albf-ep { padding: 0.9em 1.1em; border-radius: 0.5em; background: rgba(255,255,255,0.08); cursor: pointer; transition: background 0.15s, transform 0.12s; }' +
       '.albf-ep.focus, .albf-ep:hover { background: #fff; color: #111; transform: scale(1.01); }' +
-      '.albf-ep-top { display: flex; align-items: center; justify-content: space-between; gap: 1em; }' +
+      '.albf-ep-top { display: flex; align-items: center; justify-content: space-between; }' +
       '.albf-ep-title { font-size: 1.05em; font-weight: 600; }' +
-      '.albf-ep-right { display: flex; align-items: center; gap: 0.6em; font-size: 0.85em; opacity: 0.8; white-space: nowrap; }' +
+      '.albf-ep-right { display: flex; align-items: center; margin-left: 1em; font-size: 0.85em; opacity: 0.8; white-space: nowrap; }' +
       '.albf-ep-timeline { margin-top: 0.55em; }';
 
     var style = document.createElement('style');
