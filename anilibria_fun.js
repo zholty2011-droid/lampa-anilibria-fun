@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'anilibria_fun';
   var PLUGIN_NAME = 'AniLibria.fun';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.3.0';
   var STORAGE_QUALITY_KEY = 'anilibria_fun_quality';
   var STORAGE_RECENT_KEY = 'anilibria_fun_recent';
 
@@ -712,6 +712,180 @@
   // Component 1: Catalog & Search
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // Пометки «Смотрели» и «Открывали» на карточках и сериях
+  // ---------------------------------------------------------------------------
+  function createMarks(pid) {
+    var KEY = pid + '_marks';
+    var LIMIT = 500;
+    var cls = pid.replace(/_/g, '-');
+    var all = null;
+    var bound = {};
+    var saveTimer = null;
+    var drawTimer = null;
+
+    function load() {
+      if (!all) {
+        all = Lampa.Storage.get(KEY, '{}');
+        if (!all || typeof all !== 'object' || all instanceof Array) all = {};
+      }
+      return all;
+    }
+
+    function stamp(e) { return Math.max(e.o || 0, e.p || 0); }
+
+    function save() {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      var map = load(), ids = [];
+      for (var id in map) if (map.hasOwnProperty(id)) ids.push(id);
+      if (ids.length > LIMIT) {
+        ids.sort(function (a, b) { return stamp(map[b]) - stamp(map[a]); });
+        for (var i = LIMIT; i < ids.length; i++) delete map[ids[i]];
+      }
+      Lampa.Storage.set(KEY, map);
+      redraw();
+    }
+
+    function entry(id) {
+      var map = load();
+      if (!map.hasOwnProperty(id)) map[id] = {};
+      return map[id];
+    }
+
+    function percent(hash) {
+      if (!hash || !Lampa.Timeline || typeof Lampa.Timeline.view !== 'function') return 0;
+      var view = Lampa.Timeline.view(hash);
+      return view && view.percent ? Math.min(100, Math.max(0, Math.round(view.percent))) : 0;
+    }
+
+    function safe(s) {
+      return String(s === null || s === undefined ? '' : s).replace(/[<>"'\x26]/g, function (c) { return '\x26#' + c.charCodeAt(0) + ';'; });
+    }
+
+    function cardInner(id) {
+      var map = load();
+      var e = map.hasOwnProperty(id) ? map[id] : null;
+      if (!e) return '';
+      if (!e.h) return '<b>Открывали</b>';
+      var p = percent(e.h);
+      return '<b class="on">' + (p >= 90 ? 'Просмотрено' : p > 0 ? 'Смотрели ' + p + '%' : 'Начинали') + '</b>' +
+        (e.l ? '<span>' + safe(e.l) + '</span>' : '') +
+        (p > 0 ? '<i style="width:' + p + '%"></i>' : '');
+    }
+
+    function rowInner(id, hash) {
+      var map = load();
+      var e = map.hasOwnProperty(id) ? map[id] : {};
+      var p = percent(hash);
+      if (p >= 90) return 'Просмотрено';
+      if (e.l && String(e.h) === String(hash)) return 'Вы остановились здесь' + (p > 0 ? ' — ' + p + '%' : '');
+      if (p > 0) return 'Смотрели ' + p + '%';
+      return e.e && e.e.indexOf(String(hash)) !== -1 ? 'Открывали' : '';
+    }
+
+    function draw() {
+      drawTimer = null;
+      // Неактивные экраны Lampa держит вне документа
+      var layers = [document];
+      if (Lampa.Activity && typeof Lampa.Activity.renderLayers === 'function') {
+        layers = layers.concat(Lampa.Activity.renderLayers());
+      }
+      for (var i = 0; i < layers.length; i++) {
+        $(layers[i]).find('.' + cls + '-mark').each(function () {
+          var html = cardInner(this.getAttribute('data-mark'));
+          if (this.__mark !== html) { this.__mark = html; this.innerHTML = html; }
+        });
+        $(layers[i]).find('.' + cls + '-rowmark').each(function () {
+          var text = rowInner(this.getAttribute('data-mark'), this.getAttribute('data-hash'));
+          if (this.textContent !== text) this.textContent = text;
+        });
+      }
+    }
+
+    function redraw() { if (!drawTimer) drawTimer = setTimeout(draw, 60); }
+
+    function played(id, hash, label) {
+      if (!id) return;
+      var e = entry(id);
+      hash = String(hash || '');
+      e.p = new Date().getTime();
+      e.h = hash || e.h || '0';
+      e.l = label || '';
+      delete e.i;
+      if (hash) {
+        if (!e.e) e.e = [];
+        if (e.e.indexOf(hash) === -1) e.e.push(hash);
+        if (e.e.length > 300) e.e.shift();
+      }
+      save();
+    }
+
+    function onPlayer(e) {
+      var data = e && e.data ? e.data : e;
+      var hash = data && data.timeline && data.timeline.hash;
+      var b = hash && bound.hasOwnProperty(String(hash)) ? bound[String(hash)] : null;
+      if (b) played(b.id, hash, b.label);
+    }
+
+    function listen() {
+      $('head').append('<style>' +
+        '.' + cls + '-mark{position:absolute;left:0;right:0;bottom:0;padding:.45em .55em .5em;background:rgba(0,0,0,.82);color:#fff;font-size:.85em;line-height:1.25;text-align:left;z-index:2;}' +
+        '.' + cls + '-mark:empty,.' + cls + '-rowmark:empty{display:none;}' +
+        '.' + cls + '-mark b{display:block;font-weight:600;opacity:.85;}' +
+        '.' + cls + '-mark b.on{color:#ffa726;opacity:1;}' +
+        '.' + cls + '-mark span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+        '.' + cls + '-mark i{position:absolute;left:0;bottom:0;height:.25em;background:#ffa726;}' +
+        '.' + cls + '-rowmark{margin-top:.25em;font-size:.9em;font-weight:600;color:#ffa726;}' +
+        '.focus .' + cls + '-rowmark{color:#b34700;}' +
+        '</style>');
+      if (Lampa.Player && Lampa.Player.listener) {
+        Lampa.Player.listener.follow('create', onPlayer);
+        Lampa.Player.listener.follow('start', onPlayer);
+        Lampa.Player.listener.follow('external', onPlayer);
+      }
+      Lampa.Listener.follow('state:changed', function (e) { if (e && e.target === 'timeline') redraw(); });
+      Lampa.Listener.follow('activity', redraw);
+    }
+
+    return {
+      listen: listen,
+      played: played,
+      // Номер из адреса страницы: не зависит от зеркала сайта
+      key: function (url) {
+        var path = String(url || '').replace(/^(https?:)?\/\/[^\/]+/i, '').split(/[?#]/)[0];
+        var num = path.match(/\/(\d+)-[^\/]*$/);
+        return num ? num[1] : path;
+      },
+      opened: function (id) {
+        if (!id) return;
+        entry(id).o = new Date().getTime();
+        save();
+      },
+      // Связывает серию с карточкой, чтобы узнать её при запуске плеера
+      bind: function (id, hash, label) {
+        if (!id || !hash) return;
+        bound[String(hash)] = { id: id, label: label || '' };
+        var e = load().hasOwnProperty(id) ? all[id] : null;
+        if (percent(hash) > 0 && (!e || !e.h || e.i)) {
+          // Просмотр начался до появления пометок
+          e = entry(id);
+          e.h = String(hash);
+          e.l = label || '';
+          e.i = 1;
+          if (!e.p) e.p = new Date().getTime();
+          if (!saveTimer) saveTimer = setTimeout(save, 50);
+        }
+      },
+      cardHtml: function (id) { return id ? '<div class="' + cls + '-mark" data-mark="' + safe(id) + '">' + cardInner(id) + '</div>' : ''; },
+      rowHtml: function (id, hash) {
+        return id ? '<div class="' + cls + '-rowmark" data-mark="' + safe(id) + '" data-hash="' + safe(hash) + '">' + safe(rowInner(id, hash)) + '</div>' : '';
+      }
+    };
+  }
+
+  var marks = createMarks(PLUGIN_ID);
+
   function CatalogComponent(object) {
     var network = new Lampa.Reguest();
     var scroll = new Lampa.Scroll({ mask: true, over: true });
@@ -962,6 +1136,7 @@
                   (item.poster ? '<img src="' + escapeHtml(item.poster) + '" alt="" />' : '') +
                   badgeLeft +
                   badgeRight +
+                  marks.cardHtml(String(item.id || '')) +
                 '</div>' +
                 '<div class="albf-card-meta">' +
                   '<div class="albf-card-title">' + escapeHtml(item.title) + '</div>' +
@@ -1418,6 +1593,7 @@
 
     function renderRelease(release, focusSeason) {
       currentRelease = release;
+      marks.opened(String(release.id));
       headerBox.empty();
       listBox.empty();
       emptyBox.hide();
@@ -1471,12 +1647,14 @@
           rightParts.push(ep.quality_labels.join(' / '));
 
           var timeline = buildEpisodeTimeline(release, ep);
+          marks.bind(String(release.id), timeline.hash, ep.ordinal + ' серия');
           var epEl = $(
             '<div class="albf-ep selector">' +
               '<div class="albf-ep-top">' +
                 '<div class="albf-ep-title">' + escapeHtml(epTitle) + '</div>' +
                 '<div class="albf-ep-right">' + escapeHtml(rightParts.join(' • ')) + '</div>' +
               '</div>' +
+              marks.rowHtml(String(release.id), timeline.hash) +
             '</div>'
           );
 
@@ -1748,6 +1926,7 @@
 
   function startPlugin() {
     injectStyles();
+    marks.listen();
     registerManifest();
 
     Lampa.Component.add('anilibria_fun_catalog', CatalogComponent);
